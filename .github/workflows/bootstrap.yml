@@ -25,6 +25,8 @@ jobs:
           unzip -q "$RUNNER_TEMP/source.zip" -d "$RUNNER_TEMP/source"
           cp -a "$RUNNER_TEMP/source/." ./
           rm -f .github/workflows/bootstrap.yml
+          # The Actions token cannot create workflow files; build.yml is added via the API.
+          rm -f .github/workflows/build.yml
 
       - name: Commit and push source snapshot
         run: |
