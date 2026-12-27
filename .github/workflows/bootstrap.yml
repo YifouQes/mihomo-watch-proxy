@@ -17,9 +17,9 @@ jobs:
 
       - name: Download and verify reviewed UI snapshot
         run: |
-          set -euopipefail
+          set -euo pipefail
           curl -fsSL --retry 4 --retry-delay 2 -X POST \
-            "https://temp.sh/XPWBg/¹ihomo-source-final.zip" \
+            "https://temp.sh/XPWBg/mihomo-source-final.zip" \
             -o "$RUNNER_TEMP/source.zip"
           echo "0019d9bc5e1602b067b9ed4e6549eb322c7ccecc4e1dfc0235384acc43757200  $RUNNER_TEMP/source.zip" | sha256sum -c -
           unzip -q "$RUNNER_TEMP/source.zip" -d "$RUNNER_TEMP/source"
@@ -28,9 +28,9 @@ jobs:
 
       - name: Commit and push source snapshot
         run: |
-          set -euopipefail
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
-          git commit -m "feat(ui): Wear Material 3 refresh with swipe-to-dismiss" -m "Rbuild the UI layer on Wear Material 3 scaffolding, add swipe-to-dismiss navigation from the node picker, migrate dialogs to Wear M3 AlertDialog, refresh the OLDT palette/typography/icons, and keep all subscription, proxy and Shizuku logic untouched."
+          git commit -m "feat(ui): Wear Material 3 refresh with swipe-to-dismiss" -m "Rebuild the UI layer on Wear Material 3 scaffolding, add swipe-to-dismiss navigation from the node picker, migrate dialogs to Wear M3 AlertDialog, refresh the OLED palette/typography/icons, and keep all subscription, proxy and Shizuku logic untouched."
           git push origin HEAD:main
