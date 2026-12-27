@@ -7,10 +7,11 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -50,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.wear.compose.foundation.ExperimentalWearFoundationApi
+import androidx.wear.compose.foundation.LocalScreenIsActive
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.items
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
@@ -63,30 +67,27 @@ import androidx.wear.compose.material3.ButtonGroupDefaults
 import androidx.wear.compose.material3.Card
 import androidx.wear.compose.material3.CardDefaults
 import androidx.wear.compose.material3.FilledIconButton
-import androidx.wear.compose.material3.FilledTonalButton
-import androidx.wear.compose.material3.FilledTonalIconButton
 import androidx.wear.compose.material3.Icon
+import androidx.wear.compose.material3.IconButton
 import androidx.wear.compose.material3.IconButtonDefaults
 import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.ListHeaderDefaults
 import androidx.wear.compose.material3.ListSubHeader
 import androidx.wear.compose.material3.MaterialTheme
-import androidx.wear.compose.material3.OutlinedButton
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.ScrollIndicator
 import androidx.wear.compose.material3.SurfaceTransformation
 import androidx.wear.compose.material3.Text
-import androidx.wear.compose.material3.TextButton
-import androidx.wear.compose.material3.TextButtonDefaults
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
+import kotlinx.coroutines.CancellationException
 
 /**
  * Mihomo Watch Proxy — Wear Material 3 UI.
  *
  * The activity keeps the original permission request and [AppViewModel] wiring. All layout lives in
  * the screen composables below; the two screens are hosted in one [AppScaffold] so the system
- * TimeText and the screen transition stay stable.
+ * TimeText and the predictive-back transition stay stable.
  */
 class MainActivity : ComponentActivity() {
     private val notificationPermissionLauncher =
@@ -116,22 +117,65 @@ private fun AppRoot(vm: AppViewModel) {
 
     val screen = vm.screen
     val haptic = rememberHapticAction()
+    val backProgress = remember { Animatable(0f) }
 
-    // Like Whizuku's settings screen, the node picker is a second-level screen that relies on
-    // Android's system back gesture/back button. On Wear OS the edge swipe is delivered through
-    // the same BackHandler, so no custom SwipeToDismissBox gesture is needed.
-    BackHandler(enabled = screen == AppViewModel.Screen.Nodes) {
-        haptic(HapticFeedbackType.GestureEnd)
-        vm.backToMain()
+    // Let Android own the edge swipe and stream its progress into an in-app, system-style
+    // predictive-back preview. The manifest opts into OnBackInvokedCallback for API 33/34.
+    PredictiveBackHandler(enabled = screen == AppViewModel.Screen.Nodes) { events ->
+        var thresholdNotified = false
+        try {
+            events.collect { event ->
+                val progress = event.progress.coerceIn(0f, 1f)
+                if (backProgress.value < progress) {
+                    backProgress.snapTo(progress)
+                } else {
+                    backProgress.animateTo(
+                        targetValue = progress,
+                        animationSpec = tween(durationMillis = 60),
+                    )
+                }
+                if (!thresholdNotified && progress >= 0.5f) {
+                    thresholdNotified = true
+                    haptic(HapticFeedbackType.GestureThresholdActivate)
+                }
+            }
+            haptic(HapticFeedbackType.GestureEnd)
+            backProgress.animateTo(0f, animationSpec = tween(durationMillis = 140))
+            vm.backToMain()
+        } catch (e: CancellationException) {
+            backProgress.animateTo(0f, animationSpec = tween(durationMillis = 180))
+            throw e
+        }
     }
 
     AppScaffold {
-        Crossfade(targetState = screen, label = "screen_fade") { targetScreen ->
-            if (targetScreen == AppViewModel.Screen.Main) {
-                MainScreen(vm)
-            } else {
-                NodesScreen(vm)
+        if (screen == AppViewModel.Screen.Nodes) {
+            val preview = backProgress.value
+            Box(Modifier.fillMaxSize()) {
+                if (preview > 0f) {
+                    // Reveal the actual destination while the system back gesture is in progress;
+                    // keep it inactive so AppScaffold's TimeText and scroll state stay on the
+                    // foreground node picker.
+                    CompositionLocalProvider(LocalScreenIsActive provides false) {
+                        MainScreen(vm)
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val scale = 1f - 0.14f * preview
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = preview * 32.dp.toPx()
+                            alpha = 1f - 0.25f * preview
+                        }
+                ) {
+                    NodesScreen(vm)
+                }
             }
+        } else {
+            MainScreen(vm)
         }
 
         // Wear M3 AlertDialogs are separate dialog windows. Composing them inside AppScaffold lets
@@ -195,10 +239,8 @@ private fun MainScreen(vm: AppViewModel) {
                     PrimaryActionButton(
                         vm = vm,
                         modifier = Modifier
-                            .fillMaxWidth()
                             .minimumVerticalContentPadding(ButtonDefaults.minimumVerticalListContentPadding)
                             .transformedHeight(this, transformationSpec),
-                        transformation = SurfaceTransformation(transformationSpec),
                     )
                 }
                 if (!vm.isBound) {
@@ -459,49 +501,42 @@ private fun ControlHeroCard(
 private fun PrimaryActionButton(
     vm: AppViewModel,
     modifier: Modifier = Modifier,
-    transformation: SurfaceTransformation? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val haptic = rememberHapticAction()
     val running = vm.isRunning
     val canStart = running || vm.subscriptionUrl.isNotBlank()
     val label = when {
-        vm.loading -> "正在处理…"
+        vm.loading -> "正在处理"
         running -> "停止代理"
         else -> "启动代理"
     }
-    val buttonColors = if (running) {
-        ButtonDefaults.buttonColors(
-            containerColor = colors.errorContainer,
-            contentColor = colors.onErrorContainer,
-        )
-    } else {
-        ButtonDefaults.buttonColors()
+    val iconRes = when {
+        vm.loading -> R.drawable.ic_hourglass
+        running -> R.drawable.ic_stop
+        else -> R.drawable.ic_play
     }
+    val containerColor = if (running) colors.errorContainer else colors.primary
+    val contentColor = if (running) colors.onErrorContainer else colors.onPrimary
 
-    Button(
+    FilledIconButton(
         onClick = {
             haptic(if (running) HapticFeedbackType.VirtualKey else HapticFeedbackType.Confirm)
             if (running) vm.stopProxy() else vm.startProxy()
         },
         enabled = !vm.loading && canStart,
-        modifier = modifier,
-        colors = buttonColors,
-        transformation = transformation,
+        modifier = modifier.size(64.dp),
+        shapes = IconButtonDefaults.animatedShapes(),
+        colors = IconButtonDefaults.filledIconButtonColors(
+            containerColor = containerColor,
+            contentColor = contentColor,
+        ),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                painter = painterResource(if (running) R.drawable.ic_stop else R.drawable.ic_play),
-                contentDescription = null,
-                modifier = Modifier.size(ButtonDefaults.IconSize),
-            )
-            Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-            Text(text = label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = label,
+            modifier = Modifier.size(32.dp),
+        )
     }
 }
 
@@ -573,30 +608,23 @@ private fun SetupGuideCard(
             }
         }
         Spacer(Modifier.height(10.dp))
-        FilledTonalButton(
+        FilledIconButton(
             onClick = {
                 haptic(HapticFeedbackType.VirtualKey)
                 action()
             },
-            modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.filledTonalButtonColors(
+            modifier = Modifier.align(Alignment.CenterHorizontally),
+            shapes = IconButtonDefaults.animatedShapes(),
+            colors = IconButtonDefaults.filledIconButtonColors(
                 containerColor = colors.primaryContainer,
                 contentColor = colors.onPrimaryContainer,
             ),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    painter = painterResource(actionIcon),
-                    contentDescription = null,
-                    modifier = Modifier.size(ButtonDefaults.ExtraSmallIconSize),
-                )
-                Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-                Text(text = actionLabel, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
+            Icon(
+                painter = painterResource(actionIcon),
+                contentDescription = actionLabel,
+                modifier = Modifier.size(IconButtonDefaults.DefaultIconSize),
+            )
         }
     }
 }
@@ -653,21 +681,25 @@ private fun ServiceConnectionCard(
             }
         }
         Spacer(Modifier.height(8.dp))
-        FilledTonalButton(
+        FilledIconButton(
             onClick = {
                 haptic(HapticFeedbackType.VirtualKey)
                 vm.reconnect()
             },
             enabled = !vm.loading,
-            modifier = Modifier.fillMaxWidth(),
-            icon = {
-                Icon(
-                    painter = painterResource(R.drawable.ic_link),
-                    contentDescription = null,
-                    modifier = Modifier.size(ButtonDefaults.ExtraSmallIconSize),
-                )
-            },
-        ) { Text("连接服务", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            modifier = Modifier.align(Alignment.CenterHorizontally),
+            shapes = IconButtonDefaults.animatedShapes(),
+            colors = IconButtonDefaults.filledIconButtonColors(
+                containerColor = colors.primaryContainer,
+                contentColor = colors.onPrimaryContainer,
+            ),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_link),
+                contentDescription = "连接 UserService",
+                modifier = Modifier.size(IconButtonDefaults.DefaultIconSize),
+            )
+        }
     }
 }
 
@@ -785,14 +817,23 @@ private fun ErrorCard(
             }
         }
         Spacer(Modifier.height(4.dp))
-        TextButton(
+        IconButton(
             onClick = {
                 haptic(HapticFeedbackType.VirtualKey)
                 onClose()
             },
             modifier = Modifier.align(Alignment.End),
-            colors = TextButtonDefaults.textButtonColors(contentColor = colors.onErrorContainer),
-        ) { Text("关闭提示") }
+            shapes = IconButtonDefaults.animatedShapes(),
+            colors = IconButtonDefaults.iconButtonColors(
+                contentColor = colors.onErrorContainer,
+            ),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_close),
+                contentDescription = "关闭提示",
+                modifier = Modifier.size(IconButtonDefaults.DefaultIconSize),
+            )
+        }
     }
 }
 
@@ -1116,35 +1157,47 @@ private fun DiagnosticsDetailCard(
             overflow = TextOverflow.Ellipsis,
         )
         Spacer(Modifier.height(8.dp))
-        FilledTonalButton(
-            onClick = {
-                haptic(HapticFeedbackType.VirtualKey)
-                vm.refreshDiagnostic()
-            },
+        ButtonGroup(
             modifier = Modifier.fillMaxWidth(),
-            icon = {
+            contentPadding = PaddingValues(0.dp),
+        ) {
+            FilledIconButton(
+                onClick = {
+                    haptic(HapticFeedbackType.VirtualKey)
+                    vm.refreshDiagnostic()
+                },
+                shapes = IconButtonDefaults.animatedShapes(),
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = colors.primaryContainer,
+                    contentColor = colors.onPrimaryContainer,
+                ),
+                modifier = Modifier.weight(1f),
+            ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_refresh),
-                    contentDescription = null,
-                    modifier = Modifier.size(ButtonDefaults.ExtraSmallIconSize),
+                    contentDescription = "刷新诊断",
+                    modifier = Modifier.size(IconButtonDefaults.DefaultIconSize),
                 )
-            },
-        ) { Text("刷新诊断", maxLines = 2, overflow = TextOverflow.Ellipsis) }
-        Spacer(Modifier.height(4.dp))
-        OutlinedButton(
-            onClick = {
-                haptic(HapticFeedbackType.VirtualKey)
-                vm.testReflection()
-            },
-            modifier = Modifier.fillMaxWidth(),
-            icon = {
+            }
+            FilledIconButton(
+                onClick = {
+                    haptic(HapticFeedbackType.VirtualKey)
+                    vm.testReflection()
+                },
+                shapes = IconButtonDefaults.animatedShapes(),
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = colors.surfaceContainerHigh,
+                    contentColor = colors.onSurface,
+                ),
+                modifier = Modifier.weight(1f),
+            ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_key),
-                    contentDescription = null,
-                    modifier = Modifier.size(ButtonDefaults.ExtraSmallIconSize),
+                    contentDescription = "测试反射通道",
+                    modifier = Modifier.size(IconButtonDefaults.DefaultIconSize),
                 )
-            },
-        ) { Text("测试反射", maxLines = 2, overflow = TextOverflow.Ellipsis) }
+            }
+        }
     }
 }
 
@@ -1214,7 +1267,6 @@ private fun NodesScreen(vm: AppViewModel) {
                     vm = vm,
                     modifier = Modifier
                         .fillMaxWidth()
-                        // 23% top padding keeps the round back button inside the circular safe area.
                         .minimumVerticalContentPadding(CardDefaults.minimumVerticalListContentPadding),
                 )
             }
@@ -1297,44 +1349,24 @@ private fun NodesHeader(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    val haptic = rememberHapticAction()
-    Row(
+    Column(
         modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        FilledTonalIconButton(
-            onClick = {
-                haptic(HapticFeedbackType.VirtualKey)
-                vm.backToMain()
-            },
-            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = colors.primaryContainer,
-                contentColor = colors.onPrimaryContainer,
-            ),
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_arrow_back),
-                contentDescription = "返回主页",
-                modifier = Modifier.size(IconButtonDefaults.DefaultIconSize),
-            )
-        }
-        Spacer(Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = "节点",
-                style = MaterialTheme.typography.titleLarge,
-                color = colors.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = if (vm.testingDelays) "正在测速…" else "右滑返回",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        Text(
+            text = "节点",
+            style = MaterialTheme.typography.titleLarge,
+            color = colors.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = if (vm.testingDelays) "正在测速…" else "右滑返回",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -1349,8 +1381,6 @@ private fun NodesToolbar(
     val refreshInteraction = remember { MutableInteractionSource() }
     val testInteraction = remember { MutableInteractionSource() }
     val sortInteraction = remember { MutableInteractionSource() }
-    val compactButtonPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
-    val labelStyle = MaterialTheme.typography.labelMedium
 
     ButtonGroup(
         modifier = modifier.fillMaxWidth(),
@@ -1358,15 +1388,15 @@ private fun NodesToolbar(
         spacing = ButtonGroupDefaults.Spacing,
         transformation = transformation,
     ) {
-        FilledTonalButton(
+        FilledIconButton(
             onClick = {
                 haptic(HapticFeedbackType.VirtualKey)
                 vm.updateSubscription()
             },
             enabled = !vm.updating,
             interactionSource = refreshInteraction,
-            contentPadding = compactButtonPadding,
-            colors = ButtonDefaults.filledTonalButtonColors(
+            shapes = IconButtonDefaults.animatedShapes(),
+            colors = IconButtonDefaults.filledIconButtonColors(
                 containerColor = colors.primaryContainer,
                 contentColor = colors.onPrimaryContainer,
             ),
@@ -1374,24 +1404,21 @@ private fun NodesToolbar(
                 .weight(1f)
                 .animateWidth(refreshInteraction),
         ) {
-            Text(
-                text = "更新",
-                style = labelStyle,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            Icon(
+                painter = painterResource(R.drawable.ic_refresh),
+                contentDescription = if (vm.updating) "正在更新订阅" else "更新订阅",
+                modifier = Modifier.size(IconButtonDefaults.DefaultIconSize),
             )
         }
-        FilledTonalButton(
+        FilledIconButton(
             onClick = {
                 haptic(HapticFeedbackType.VirtualKey)
                 vm.testAllDelays()
             },
             enabled = !vm.testingDelays,
             interactionSource = testInteraction,
-            contentPadding = compactButtonPadding,
-            colors = ButtonDefaults.filledTonalButtonColors(
+            shapes = IconButtonDefaults.animatedShapes(),
+            colors = IconButtonDefaults.filledIconButtonColors(
                 containerColor = colors.primaryContainer,
                 contentColor = colors.onPrimaryContainer,
             ),
@@ -1399,24 +1426,21 @@ private fun NodesToolbar(
                 .weight(1f)
                 .animateWidth(testInteraction),
         ) {
-            Text(
-                text = "测速",
-                style = labelStyle,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            Icon(
+                painter = painterResource(R.drawable.ic_speed),
+                contentDescription = if (vm.testingDelays) "正在测试全部延迟" else "测试全部延迟",
+                modifier = Modifier.size(IconButtonDefaults.DefaultIconSize),
             )
         }
-        FilledTonalButton(
+        FilledIconButton(
             onClick = {
                 val enableDelaySort = !vm.sortByDelay
                 haptic(if (enableDelaySort) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
                 vm.toggleSort()
             },
             interactionSource = sortInteraction,
-            contentPadding = compactButtonPadding,
-            colors = ButtonDefaults.filledTonalButtonColors(
+            shapes = IconButtonDefaults.animatedShapes(),
+            colors = IconButtonDefaults.filledIconButtonColors(
                 containerColor = if (vm.sortByDelay) colors.primary else colors.primaryContainer,
                 contentColor = if (vm.sortByDelay) colors.onPrimary else colors.onPrimaryContainer,
             ),
@@ -1424,13 +1448,14 @@ private fun NodesToolbar(
                 .weight(1f)
                 .animateWidth(sortInteraction),
         ) {
-            Text(
-                text = "排序",
-                style = labelStyle,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            Icon(
+                painter = painterResource(R.drawable.ic_sort),
+                contentDescription = if (vm.sortByDelay) {
+                    "当前按延迟排序，点按切换为原始顺序"
+                } else {
+                    "当前为原始顺序，点按切换为按延迟排序"
+                },
+                modifier = Modifier.size(IconButtonDefaults.DefaultIconSize),
             )
         }
     }
@@ -1485,21 +1510,25 @@ private fun EmptyNodesCard(
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(8.dp))
-        FilledTonalButton(
+        FilledIconButton(
             onClick = {
                 haptic(HapticFeedbackType.VirtualKey)
                 vm.loadGroups()
             },
             enabled = !vm.updating,
-            modifier = Modifier.fillMaxWidth(),
-            icon = {
-                Icon(
-                    painter = painterResource(R.drawable.ic_refresh),
-                    contentDescription = null,
-                    modifier = Modifier.size(ButtonDefaults.ExtraSmallIconSize),
-                )
-            },
-        ) { Text("重新加载节点", maxLines = 2, overflow = TextOverflow.Ellipsis) }
+            modifier = Modifier.align(Alignment.CenterHorizontally),
+            shapes = IconButtonDefaults.animatedShapes(),
+            colors = IconButtonDefaults.filledIconButtonColors(
+                containerColor = colors.primaryContainer,
+                contentColor = colors.onPrimaryContainer,
+            ),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_refresh),
+                contentDescription = "重新加载节点",
+                modifier = Modifier.size(IconButtonDefaults.DefaultIconSize),
+            )
+        }
     }
 }
 
@@ -1655,11 +1684,10 @@ private fun SubActionDialog(vm: AppViewModel) {
     val visible = currentSub != null
     val colors = MaterialTheme.colorScheme
     val haptic = rememberHapticAction()
-    val updateLabel = if (vm.isRunning) "热重载订阅" else "更新本地缓存"
     val updateHint = if (vm.isRunning) {
-        "代理运行中，更新会热重载当前订阅。"
+        "更新会热重载当前订阅"
     } else {
-        "代理未运行，更新只会刷新本地缓存。"
+        "代理未运行，仅刷新本地缓存"
     }
     AlertDialog(
         visible = visible,
@@ -1695,74 +1723,92 @@ private fun SubActionDialog(vm: AppViewModel) {
         },
     ) {
         item {
-            FilledTonalButton(
-                onClick = {
-                    haptic(HapticFeedbackType.VirtualKey)
-                    vm.updateSavedSubscription(sub)
-                },
+            ButtonGroup(
                 modifier = Modifier.fillMaxWidth(),
-                icon = {
+                contentPadding = PaddingValues(0.dp),
+            ) {
+                FilledIconButton(
+                    onClick = {
+                        haptic(HapticFeedbackType.VirtualKey)
+                        vm.updateSavedSubscription(sub)
+                    },
+                    shapes = IconButtonDefaults.animatedShapes(),
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = colors.primary,
+                        contentColor = colors.onPrimary,
+                    ),
+                    modifier = Modifier.weight(1f),
+                ) {
                     Icon(
                         painter = painterResource(R.drawable.ic_refresh),
-                        contentDescription = null,
-                        modifier = Modifier.size(ButtonDefaults.ExtraSmallIconSize),
+                        contentDescription = if (vm.isRunning) "热重载订阅" else "更新本地缓存",
+                        modifier = Modifier.size(IconButtonDefaults.DefaultIconSize),
                     )
-                },
-            ) {
-                Text(
-                    text = updateLabel,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                }
+                FilledIconButton(
+                    onClick = {
+                        haptic(HapticFeedbackType.VirtualKey)
+                        vm.clearError()
+                        vm.startRename(sub)
+                    },
+                    shapes = IconButtonDefaults.animatedShapes(),
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = colors.primaryContainer,
+                        contentColor = colors.onPrimaryContainer,
+                    ),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_edit),
+                        contentDescription = "重命名",
+                        modifier = Modifier.size(IconButtonDefaults.DefaultIconSize),
+                    )
+                }
             }
         }
         item {
-            FilledTonalButton(
-                onClick = {
-                    haptic(HapticFeedbackType.VirtualKey)
-                    vm.clearError()
-                    vm.startRename(sub)
-                },
+            ButtonGroup(
                 modifier = Modifier.fillMaxWidth(),
-                icon = {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_edit),
-                        contentDescription = null,
-                        modifier = Modifier.size(ButtonDefaults.ExtraSmallIconSize),
-                    )
-                },
-            ) { Text("重命名", maxLines = 1) }
-        }
-        item {
-            Button(
-                onClick = {
-                    haptic(HapticFeedbackType.LongPress)
-                    vm.deleteSubscription(sub.name)
-                    vm.cancelSubAction()
-                },
-                modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.errorContainer,
-                    contentColor = colors.onErrorContainer,
-                ),
-                icon = {
+                contentPadding = PaddingValues(0.dp),
+            ) {
+                FilledIconButton(
+                    onClick = {
+                        haptic(HapticFeedbackType.LongPress)
+                        vm.deleteSubscription(sub.name)
+                        vm.cancelSubAction()
+                    },
+                    shapes = IconButtonDefaults.animatedShapes(),
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = colors.errorContainer,
+                        contentColor = colors.onErrorContainer,
+                    ),
+                    modifier = Modifier.weight(1f),
+                ) {
                     Icon(
                         painter = painterResource(R.drawable.ic_delete),
-                        contentDescription = null,
-                        modifier = Modifier.size(ButtonDefaults.ExtraSmallIconSize),
+                        contentDescription = "删除订阅",
+                        modifier = Modifier.size(IconButtonDefaults.DefaultIconSize),
                     )
-                },
-            ) { Text("删除订阅", maxLines = 2, overflow = TextOverflow.Ellipsis) }
-        }
-        item {
-            TextButton(
-                onClick = {
-                    haptic(HapticFeedbackType.VirtualKey)
-                    vm.cancelSubAction()
-                },
-                modifier = Modifier.fillMaxWidth(),
-                colors = TextButtonDefaults.textButtonColors(contentColor = colors.onSurfaceVariant),
-            ) { Text("取消", maxLines = 1) }
+                }
+                FilledIconButton(
+                    onClick = {
+                        haptic(HapticFeedbackType.VirtualKey)
+                        vm.cancelSubAction()
+                    },
+                    shapes = IconButtonDefaults.animatedShapes(),
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = colors.surfaceContainerHigh,
+                        contentColor = colors.onSurface,
+                    ),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_close),
+                        contentDescription = "取消",
+                        modifier = Modifier.size(IconButtonDefaults.DefaultIconSize),
+                    )
+                }
+            }
         }
     }
 }
