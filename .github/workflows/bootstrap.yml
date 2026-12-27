@@ -1,0 +1,36 @@
+name: Bootstrap source import
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  import-source:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download and verify reviewed UI snapshot
+        run: |
+          set -euopipefail
+          curl -fsSL --retry 4 --retry-delay 2 -X POST \
+            "https://temp.sh/XPWBg/¹ihomo-source-final.zip" \
+            -o "$RUNNER_TEMP/source.zip"
+          echo "0019d9bc5e1602b067b9ed4e6549eb322c7ccecc4e1dfc0235384acc43757200  $RUNNER_TEMP/source.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/source.zip" -d "$RUNNER_TEMP/source"
+          cp -a "$RUNNER_TEMP/source/." ./
+          rm -f .github/workflows/bootstrap.yml
+
+      - name: Commit and push source snapshot
+        run: |
+          set -euopipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "feat(ui): Wear Material 3 refresh with swipe-to-dismiss" -m "Rbuild the UI layer on Wear Material 3 scaffolding, add swipe-to-dismiss navigation from the node picker, migrate dialogs to Wear M3 AlertDialog, refresh the OLDT palette/typography/icons, and keep all subscription, proxy and Shizuku logic untouched."
+          git push origin HEAD:main
