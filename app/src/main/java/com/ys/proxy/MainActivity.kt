@@ -10,14 +10,17 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -40,16 +43,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalScrollCaptureInProgress
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.wear.compose.foundation.ExperimentalWearFoundationApi
@@ -70,6 +78,7 @@ import androidx.wear.compose.material3.FilledIconButton
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.IconButton
 import androidx.wear.compose.material3.IconButtonDefaults
+import androidx.wear.compose.material3.LocalContentColor
 import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.ListHeaderDefaults
 import androidx.wear.compose.material3.ListSubHeader
@@ -140,8 +149,10 @@ private fun AppRoot(vm: AppViewModel) {
                 }
             }
             haptic(HapticFeedbackType.GestureEnd)
-            backProgress.animateTo(0f, animationSpec = tween(durationMillis = 140))
+            // Keep the destination fully visible, switch the screen, then reset the preview.
+            backProgress.snapTo(1f)
             vm.backToMain()
+            backProgress.snapTo(0f)
         } catch (e: CancellationException) {
             backProgress.animateTo(0f, animationSpec = tween(durationMillis = 180))
             throw e
@@ -149,14 +160,17 @@ private fun AppRoot(vm: AppViewModel) {
     }
 
     AppScaffold {
-        if (screen == AppViewModel.Screen.Nodes) {
-            val preview = backProgress.value
+        val progress = backProgress.value
+        if (progress > 0f) {
+            // Whizuku-style cross fade driven by the system back gesture: the destination screen
+            // fades in underneath while the node picker fades out.
             Box(Modifier.fillMaxSize()) {
-                if (preview > 0f) {
-                    // Reveal the actual destination while the system back gesture is in progress;
-                    // keep it inactive so AppScaffold's TimeText and scroll state stay on the
-                    // foreground node picker.
-                    CompositionLocalProvider(LocalScreenIsActive provides false) {
+                CompositionLocalProvider(LocalScreenIsActive provides false) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = progress }
+                    ) {
                         MainScreen(vm)
                     }
                 }
@@ -164,18 +178,21 @@ private fun AppRoot(vm: AppViewModel) {
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            val scale = 1f - 0.14f * preview
-                            scaleX = scale
-                            scaleY = scale
-                            translationX = preview * 32.dp.toPx()
-                            alpha = 1f - 0.25f * preview
+                            alpha = 1f - progress
                         }
                 ) {
                     NodesScreen(vm)
                 }
             }
         } else {
-            MainScreen(vm)
+            // Same fade as Whizuku's settings screen when switching between levels.
+            Crossfade(targetState = screen, label = "screen_fade") { targetScreen ->
+                if (targetScreen == AppViewModel.Screen.Main) {
+                    MainScreen(vm)
+                } else {
+                    NodesScreen(vm)
+                }
+            }
         }
 
         // Wear M3 AlertDialogs are separate dialog windows. Composing them inside AppScaffold lets
@@ -241,6 +258,7 @@ private fun MainScreen(vm: AppViewModel) {
                         modifier = Modifier
                             .minimumVerticalContentPadding(ButtonDefaults.minimumVerticalListContentPadding)
                             .transformedHeight(this, transformationSpec),
+                        transformation = SurfaceTransformation(transformationSpec),
                     )
                 }
                 if (!vm.isBound) {
@@ -501,16 +519,12 @@ private fun ControlHeroCard(
 private fun PrimaryActionButton(
     vm: AppViewModel,
     modifier: Modifier = Modifier,
+    transformation: SurfaceTransformation? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val haptic = rememberHapticAction()
     val running = vm.isRunning
     val canStart = running || vm.subscriptionUrl.isNotBlank()
-    val label = when {
-        vm.loading -> "正在处理"
-        running -> "停止代理"
-        else -> "启动代理"
-    }
     val iconRes = when {
         vm.loading -> R.drawable.ic_hourglass
         running -> R.drawable.ic_stop
@@ -519,22 +533,27 @@ private fun PrimaryActionButton(
     val containerColor = if (running) colors.errorContainer else colors.primary
     val contentColor = if (running) colors.onErrorContainer else colors.onPrimary
 
-    FilledIconButton(
+    // Use the transforming icon button so the control scales and fades exactly like the cards
+    // around it while the list scrolls. A stock IconButton cannot carry a SurfaceTransformation.
+    TransformingIconButton(
         onClick = {
             haptic(if (running) HapticFeedbackType.VirtualKey else HapticFeedbackType.Confirm)
             if (running) vm.stopProxy() else vm.startProxy()
         },
         enabled = !vm.loading && canStart,
-        modifier = modifier.size(64.dp),
-        shapes = IconButtonDefaults.animatedShapes(),
-        colors = IconButtonDefaults.filledIconButtonColors(
-            containerColor = containerColor,
-            contentColor = contentColor,
-        ),
+        modifier = modifier,
+        containerColor = containerColor,
+        contentColor = contentColor,
+        transformation = transformation,
+        iconSize = 32.dp,
     ) {
         Icon(
             painter = painterResource(iconRes),
-            contentDescription = label,
+            contentDescription = when {
+                vm.loading -> "正在处理"
+                running -> "停止代理"
+                else -> "启动代理"
+            },
             modifier = Modifier.size(32.dp),
         )
     }
@@ -608,17 +627,15 @@ private fun SetupGuideCard(
             }
         }
         Spacer(Modifier.height(10.dp))
-        FilledIconButton(
+        TransformingIconButton(
             onClick = {
                 haptic(HapticFeedbackType.VirtualKey)
                 action()
             },
             modifier = Modifier.align(Alignment.CenterHorizontally),
-            shapes = IconButtonDefaults.animatedShapes(),
-            colors = IconButtonDefaults.filledIconButtonColors(
-                containerColor = colors.primaryContainer,
-                contentColor = colors.onPrimaryContainer,
-            ),
+            containerColor = colors.primaryContainer,
+            contentColor = colors.onPrimaryContainer,
+            transformation = transformation,
         ) {
             Icon(
                 painter = painterResource(actionIcon),
@@ -681,18 +698,16 @@ private fun ServiceConnectionCard(
             }
         }
         Spacer(Modifier.height(8.dp))
-        FilledIconButton(
+        TransformingIconButton(
             onClick = {
                 haptic(HapticFeedbackType.VirtualKey)
                 vm.reconnect()
             },
             enabled = !vm.loading,
             modifier = Modifier.align(Alignment.CenterHorizontally),
-            shapes = IconButtonDefaults.animatedShapes(),
-            colors = IconButtonDefaults.filledIconButtonColors(
-                containerColor = colors.primaryContainer,
-                contentColor = colors.onPrimaryContainer,
-            ),
+            containerColor = colors.primaryContainer,
+            contentColor = colors.onPrimaryContainer,
+            transformation = transformation,
         ) {
             Icon(
                 painter = painterResource(R.drawable.ic_link),
@@ -925,18 +940,16 @@ private fun SubscriptionActionGroup(
         spacing = spacing,
         transformation = transformation,
     ) {
-        FilledIconButton(
+        TransformingIconButton(
             onClick = {
                 haptic(HapticFeedbackType.VirtualKey)
                 vm.clearError()
                 vm.setSubscriptionFromClipboard(readClipboard(context))
             },
             interactionSource = pasteInteraction,
-            shapes = IconButtonDefaults.animatedShapes(),
-            colors = IconButtonDefaults.filledIconButtonColors(
-                containerColor = colors.primaryContainer,
-                contentColor = colors.onPrimaryContainer,
-            ),
+            containerColor = colors.primaryContainer,
+            contentColor = colors.onPrimaryContainer,
+            transformation = transformation,
             modifier = Modifier
                 .weight(1f)
                 .animateWidth(pasteInteraction),
@@ -947,7 +960,7 @@ private fun SubscriptionActionGroup(
                 modifier = Modifier.size(iconSize),
             )
         }
-        FilledIconButton(
+        TransformingIconButton(
             onClick = {
                 haptic(HapticFeedbackType.Confirm)
                 vm.clearError()
@@ -955,8 +968,9 @@ private fun SubscriptionActionGroup(
             },
             enabled = hasUrl,
             interactionSource = saveInteraction,
-            shapes = IconButtonDefaults.animatedShapes(),
-            colors = IconButtonDefaults.filledIconButtonColors(),
+            containerColor = colors.primary,
+            contentColor = colors.onPrimary,
+            transformation = transformation,
             modifier = Modifier
                 .weight(1f)
                 .animateWidth(saveInteraction),
@@ -967,18 +981,16 @@ private fun SubscriptionActionGroup(
                 modifier = Modifier.size(iconSize),
             )
         }
-        FilledIconButton(
+        TransformingIconButton(
             onClick = {
                 haptic(HapticFeedbackType.VirtualKey)
                 vm.subscriptionUrl = ""
             },
             enabled = hasUrl,
             interactionSource = clearInteraction,
-            shapes = IconButtonDefaults.animatedShapes(),
-            colors = IconButtonDefaults.filledIconButtonColors(
-                containerColor = colors.surfaceContainerHigh,
-                contentColor = colors.onSurfaceVariant,
-            ),
+            containerColor = colors.surfaceContainerHigh,
+            contentColor = colors.onSurfaceVariant,
+            transformation = transformation,
             modifier = Modifier
                 .weight(1f)
                 .animateWidth(clearInteraction),
@@ -1160,17 +1172,16 @@ private fun DiagnosticsDetailCard(
         ButtonGroup(
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(0.dp),
+            transformation = transformation,
         ) {
-            FilledIconButton(
+            TransformingIconButton(
                 onClick = {
                     haptic(HapticFeedbackType.VirtualKey)
                     vm.refreshDiagnostic()
                 },
-                shapes = IconButtonDefaults.animatedShapes(),
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = colors.primaryContainer,
-                    contentColor = colors.onPrimaryContainer,
-                ),
+                containerColor = colors.primaryContainer,
+                contentColor = colors.onPrimaryContainer,
+                transformation = transformation,
                 modifier = Modifier.weight(1f),
             ) {
                 Icon(
@@ -1179,16 +1190,14 @@ private fun DiagnosticsDetailCard(
                     modifier = Modifier.size(IconButtonDefaults.DefaultIconSize),
                 )
             }
-            FilledIconButton(
+            TransformingIconButton(
                 onClick = {
                     haptic(HapticFeedbackType.VirtualKey)
                     vm.testReflection()
                 },
-                shapes = IconButtonDefaults.animatedShapes(),
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = colors.surfaceContainerHigh,
-                    contentColor = colors.onSurface,
-                ),
+                containerColor = colors.surfaceContainerHigh,
+                contentColor = colors.onSurface,
+                transformation = transformation,
                 modifier = Modifier.weight(1f),
             ) {
                 Icon(
@@ -1388,18 +1397,16 @@ private fun NodesToolbar(
         spacing = ButtonGroupDefaults.Spacing,
         transformation = transformation,
     ) {
-        FilledIconButton(
+        TransformingIconButton(
             onClick = {
                 haptic(HapticFeedbackType.VirtualKey)
                 vm.updateSubscription()
             },
             enabled = !vm.updating,
             interactionSource = refreshInteraction,
-            shapes = IconButtonDefaults.animatedShapes(),
-            colors = IconButtonDefaults.filledIconButtonColors(
-                containerColor = colors.primaryContainer,
-                contentColor = colors.onPrimaryContainer,
-            ),
+            containerColor = colors.primaryContainer,
+            contentColor = colors.onPrimaryContainer,
+            transformation = transformation,
             modifier = Modifier
                 .weight(1f)
                 .animateWidth(refreshInteraction),
@@ -1410,18 +1417,16 @@ private fun NodesToolbar(
                 modifier = Modifier.size(IconButtonDefaults.DefaultIconSize),
             )
         }
-        FilledIconButton(
+        TransformingIconButton(
             onClick = {
                 haptic(HapticFeedbackType.VirtualKey)
                 vm.testAllDelays()
             },
             enabled = !vm.testingDelays,
             interactionSource = testInteraction,
-            shapes = IconButtonDefaults.animatedShapes(),
-            colors = IconButtonDefaults.filledIconButtonColors(
-                containerColor = colors.primaryContainer,
-                contentColor = colors.onPrimaryContainer,
-            ),
+            containerColor = colors.primaryContainer,
+            contentColor = colors.onPrimaryContainer,
+            transformation = transformation,
             modifier = Modifier
                 .weight(1f)
                 .animateWidth(testInteraction),
@@ -1432,18 +1437,16 @@ private fun NodesToolbar(
                 modifier = Modifier.size(IconButtonDefaults.DefaultIconSize),
             )
         }
-        FilledIconButton(
+        TransformingIconButton(
             onClick = {
                 val enableDelaySort = !vm.sortByDelay
                 haptic(if (enableDelaySort) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
                 vm.toggleSort()
             },
             interactionSource = sortInteraction,
-            shapes = IconButtonDefaults.animatedShapes(),
-            colors = IconButtonDefaults.filledIconButtonColors(
-                containerColor = if (vm.sortByDelay) colors.primary else colors.primaryContainer,
-                contentColor = if (vm.sortByDelay) colors.onPrimary else colors.onPrimaryContainer,
-            ),
+            containerColor = if (vm.sortByDelay) colors.primary else colors.primaryContainer,
+            contentColor = if (vm.sortByDelay) colors.onPrimary else colors.onPrimaryContainer,
+            transformation = transformation,
             modifier = Modifier
                 .weight(1f)
                 .animateWidth(sortInteraction),
@@ -1510,18 +1513,16 @@ private fun EmptyNodesCard(
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(8.dp))
-        FilledIconButton(
+        TransformingIconButton(
             onClick = {
                 haptic(HapticFeedbackType.VirtualKey)
                 vm.loadGroups()
             },
             enabled = !vm.updating,
             modifier = Modifier.align(Alignment.CenterHorizontally),
-            shapes = IconButtonDefaults.animatedShapes(),
-            colors = IconButtonDefaults.filledIconButtonColors(
-                containerColor = colors.primaryContainer,
-                contentColor = colors.onPrimaryContainer,
-            ),
+            containerColor = colors.primaryContainer,
+            contentColor = colors.onPrimaryContainer,
+            transformation = transformation,
         ) {
             Icon(
                 painter = painterResource(R.drawable.ic_refresh),
@@ -1911,6 +1912,67 @@ private fun RenameDialog(vm: AppViewModel) {
 private fun rememberHapticAction(): (HapticFeedbackType) -> Unit {
     val feedback = LocalHapticFeedback.current
     return remember(feedback) { { type -> feedback.performHapticFeedback(type) } }
+}
+
+/**
+ * Circular icon button that participates in the Wear Material 3 scroll transformation.
+ *
+ * The stock [FilledIconButton] has no `transformation` parameter, so icon buttons inside a
+ * [androidx.wear.compose.foundation.lazy.TransformingLazyColumn] only got the height
+ * transformation and did not scale or fade like the cards around them. This follows the official
+ * `SurfaceTransformationOnCustomComponent` pattern: container transformation first, then the
+ * caller's modifier, the background, and finally the content transformation with clipping.
+ */
+@Composable
+private fun TransformingIconButton(
+    onClick: () -> Unit,
+    containerColor: Color,
+    contentColor: Color,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    transformation: SurfaceTransformation? = null,
+    iconSize: Dp = IconButtonDefaults.DefaultIconSize,
+    interactionSource: MutableInteractionSource? = null,
+    icon: @Composable () -> Unit,
+) {
+    val shape = CircleShape
+    val buttonSize = IconButtonDefaults.DefaultButtonSize
+    val surfaceModifier = if (transformation != null) {
+        val transformedPainter = remember(transformation, containerColor, shape) {
+            transformation.createContainerPainter(ColorPainter(containerColor), shape)
+        }
+        Modifier.graphicsLayer { with(transformation) { applyContainerTransformation() } }
+            .then(modifier)
+            .defaultMinSize(minWidth = buttonSize, minHeight = buttonSize)
+            .clip(shape)
+            .drawBehind { with(transformedPainter) { draw(size) } }
+            .graphicsLayer {
+                this.shape = shape
+                with(transformation) { applyContentTransformation() }
+                clip = true
+            }
+    } else {
+        modifier
+            .defaultMinSize(minWidth = buttonSize, minHeight = buttonSize)
+            .clip(shape)
+            .background(containerColor)
+    }
+
+    Box(
+        modifier = surfaceModifier.then(
+            Modifier.clickable(
+                enabled = enabled,
+                role = Role.Button,
+                interactionSource = interactionSource,
+                onClick = onClick,
+            )
+        ),
+        contentAlignment = Alignment.Center,
+    ) {
+        CompositionLocalProvider(LocalContentColor provides contentColor) {
+            Box(modifier = Modifier.size(iconSize), contentAlignment = Alignment.Center) { icon() }
+        }
+    }
 }
 
 @Composable
