@@ -10,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -38,7 +39,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalScrollCaptureInProgress
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -47,11 +50,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.wear.compose.foundation.ExperimentalWearFoundationApi
-import androidx.wear.compose.foundation.SwipeToDismissValue
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.items
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
-import androidx.wear.compose.foundation.rememberSwipeToDismissBoxState
 import androidx.wear.compose.material3.AlertDialog
 import androidx.wear.compose.material3.AlertDialogDefaults
 import androidx.wear.compose.material3.AppScaffold
@@ -61,6 +62,7 @@ import androidx.wear.compose.material3.ButtonGroup
 import androidx.wear.compose.material3.ButtonGroupDefaults
 import androidx.wear.compose.material3.Card
 import androidx.wear.compose.material3.CardDefaults
+import androidx.wear.compose.material3.FilledIconButton
 import androidx.wear.compose.material3.FilledTonalButton
 import androidx.wear.compose.material3.FilledTonalIconButton
 import androidx.wear.compose.material3.Icon
@@ -73,7 +75,6 @@ import androidx.wear.compose.material3.OutlinedButton
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.ScrollIndicator
 import androidx.wear.compose.material3.SurfaceTransformation
-import androidx.wear.compose.material3.SwipeToDismissBox
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.TextButton
 import androidx.wear.compose.material3.TextButtonDefaults
@@ -85,7 +86,7 @@ import androidx.wear.compose.material3.lazy.transformedHeight
  *
  * The activity keeps the original permission request and [AppViewModel] wiring. All layout lives in
  * the screen composables below; the two screens are hosted in one [AppScaffold] so the system
- * TimeText and the swipe-to-dismiss transition stay stable.
+ * TimeText and the screen transition stay stable.
  */
 class MainActivity : ComponentActivity() {
     private val notificationPermissionLauncher =
@@ -114,30 +115,19 @@ private fun AppRoot(vm: AppViewModel) {
     LaunchedEffect(Unit) { vm.refreshShizuku() }
 
     val screen = vm.screen
-    val swipeState = rememberSwipeToDismissBoxState()
+    val haptic = rememberHapticAction()
 
-    // Keep the dismiss state settled if the user leaves the node picker via the back button or
-    // hardware back instead of finishing the swipe gesture.
-    LaunchedEffect(screen) {
-        if (screen == AppViewModel.Screen.Main) {
-            swipeState.snapTo(SwipeToDismissValue.Default)
-        }
+    // Like Whizuku's settings screen, the node picker is a second-level screen that relies on
+    // Android's system back gesture/back button. On Wear OS the edge swipe is delivered through
+    // the same BackHandler, so no custom SwipeToDismissBox gesture is needed.
+    BackHandler(enabled = screen == AppViewModel.Screen.Nodes) {
+        haptic(HapticFeedbackType.GestureEnd)
+        vm.backToMain()
     }
 
-    // Hardware/system back follows the same hierarchy as the swipe gesture.
-    BackHandler(enabled = screen == AppViewModel.Screen.Nodes) { vm.backToMain() }
-
     AppScaffold {
-        // The node picker is one level below the main screen. Swiping right on the node picker
-        // dismisses it and reveals the live main screen underneath (Wear M3 swipe-to-dismiss).
-        SwipeToDismissBox(
-            state = swipeState,
-            onDismissed = vm::backToMain,
-            userSwipeEnabled = screen == AppViewModel.Screen.Nodes,
-            backgroundKey = "main-screen",
-            contentKey = if (screen == AppViewModel.Screen.Nodes) "nodes-screen" else "main-screen",
-        ) { isBackground ->
-            if (isBackground || screen == AppViewModel.Screen.Main) {
+        Crossfade(targetState = screen, label = "screen_fade") { targetScreen ->
+            if (targetScreen == AppViewModel.Screen.Main) {
                 MainScreen(vm)
             } else {
                 NodesScreen(vm)
@@ -278,10 +268,19 @@ private fun MainScreen(vm: AppViewModel) {
                 item(key = "subscription_editor") {
                     SubscriptionEditorCard(
                         vm = vm,
-                        context = context,
                         modifier = Modifier
                             .fillMaxWidth()
                             .minimumVerticalContentPadding(CardDefaults.minimumVerticalListContentPadding)
+                            .transformedHeight(this, transformationSpec),
+                        transformation = SurfaceTransformation(transformationSpec),
+                    )
+                }
+                item(key = "subscription_actions") {
+                    SubscriptionActionGroup(
+                        vm = vm,
+                        context = context,
+                        modifier = Modifier
+                            .minimumVerticalContentPadding(ButtonDefaults.minimumVerticalListContentPadding)
                             .transformedHeight(this, transformationSpec),
                         transformation = SurfaceTransformation(transformationSpec),
                     )
@@ -463,6 +462,7 @@ private fun PrimaryActionButton(
     transformation: SurfaceTransformation? = null,
 ) {
     val colors = MaterialTheme.colorScheme
+    val haptic = rememberHapticAction()
     val running = vm.isRunning
     val canStart = running || vm.subscriptionUrl.isNotBlank()
     val label = when {
@@ -480,7 +480,10 @@ private fun PrimaryActionButton(
     }
 
     Button(
-        onClick = { if (running) vm.stopProxy() else vm.startProxy() },
+        onClick = {
+            haptic(if (running) HapticFeedbackType.VirtualKey else HapticFeedbackType.Confirm)
+            if (running) vm.stopProxy() else vm.startProxy()
+        },
         enabled = !vm.loading && canStart,
         modifier = modifier,
         colors = buttonColors,
@@ -509,6 +512,7 @@ private fun SetupGuideCard(
     transformation: SurfaceTransformation? = null,
 ) {
     val colors = MaterialTheme.colorScheme
+    val haptic = rememberHapticAction()
     val needsPermission = vm.shizukuState == AppViewModel.ShizukuState.NO_PERMISSION
     val isNotRunning = vm.shizukuState == AppViewModel.ShizukuState.NOT_RUNNING
     val title = when {
@@ -570,7 +574,10 @@ private fun SetupGuideCard(
         }
         Spacer(Modifier.height(10.dp))
         FilledTonalButton(
-            onClick = action,
+            onClick = {
+                haptic(HapticFeedbackType.VirtualKey)
+                action()
+            },
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.filledTonalButtonColors(
                 containerColor = colors.primaryContainer,
@@ -601,6 +608,7 @@ private fun ServiceConnectionCard(
     transformation: SurfaceTransformation? = null,
 ) {
     val colors = MaterialTheme.colorScheme
+    val haptic = rememberHapticAction()
     Card(
         modifier = modifier,
         colors = CardDefaults.cardColors(
@@ -646,7 +654,10 @@ private fun ServiceConnectionCard(
         }
         Spacer(Modifier.height(8.dp))
         FilledTonalButton(
-            onClick = vm::reconnect,
+            onClick = {
+                haptic(HapticFeedbackType.VirtualKey)
+                vm.reconnect()
+            },
             enabled = !vm.loading,
             modifier = Modifier.fillMaxWidth(),
             icon = {
@@ -667,9 +678,13 @@ private fun NodesEntryCard(
     transformation: SurfaceTransformation? = null,
 ) {
     val colors = MaterialTheme.colorScheme
+    val haptic = rememberHapticAction()
     val activeNode = vm.groups.firstOrNull { !it.now.isNullOrBlank() }?.now
     Card(
-        onClick = vm::loadGroups,
+        onClick = {
+            haptic(HapticFeedbackType.VirtualKey)
+            vm.loadGroups()
+        },
         modifier = modifier,
         colors = CardDefaults.cardColors(
             containerColor = colors.surfaceContainerLow,
@@ -730,6 +745,7 @@ private fun ErrorCard(
     transformation: SurfaceTransformation? = null,
 ) {
     val colors = MaterialTheme.colorScheme
+    val haptic = rememberHapticAction()
     Card(
         modifier = modifier,
         colors = CardDefaults.cardColors(
@@ -770,7 +786,10 @@ private fun ErrorCard(
         }
         Spacer(Modifier.height(4.dp))
         TextButton(
-            onClick = onClose,
+            onClick = {
+                haptic(HapticFeedbackType.VirtualKey)
+                onClose()
+            },
             modifier = Modifier.align(Alignment.End),
             colors = TextButtonDefaults.textButtonColors(contentColor = colors.onErrorContainer),
         ) { Text("关闭提示") }
@@ -780,13 +799,10 @@ private fun ErrorCard(
 @Composable
 private fun SubscriptionEditorCard(
     vm: AppViewModel,
-    context: Context,
     modifier: Modifier = Modifier,
     transformation: SurfaceTransformation? = null,
 ) {
     val colors = MaterialTheme.colorScheme
-    val pasteInteraction = remember { MutableInteractionSource() }
-    val saveInteraction = remember { MutableInteractionSource() }
 
     Card(
         modifier = modifier,
@@ -837,45 +853,100 @@ private fun SubscriptionEditorCard(
             onValueChange = { vm.subscriptionUrl = it },
             placeholder = "粘贴或输入 Clash 订阅链接",
         )
-        Spacer(Modifier.height(8.dp))
-        ButtonGroup(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(0.dp),
-            spacing = ButtonGroupDefaults.Spacing,
+    }
+}
+
+/**
+ * Whizuku-style adaptive icon button group for the subscription field: paste, save and clear are
+ * three 52dp circular buttons that grow/shrink with the standard ButtonGroup press animation.
+ */
+@Composable
+private fun SubscriptionActionGroup(
+    vm: AppViewModel,
+    context: Context,
+    modifier: Modifier = Modifier,
+    transformation: SurfaceTransformation? = null,
+) {
+    val colors = MaterialTheme.colorScheme
+    val haptic = rememberHapticAction()
+    val pasteInteraction = remember { MutableInteractionSource() }
+    val saveInteraction = remember { MutableInteractionSource() }
+    val clearInteraction = remember { MutableInteractionSource() }
+    val spacing = 8.dp
+    val buttonSize = IconButtonDefaults.DefaultButtonSize
+    val groupWidth = buttonSize * 3 + spacing * 2
+    val iconSize = IconButtonDefaults.DefaultIconSize
+    val hasUrl = vm.subscriptionUrl.isNotBlank()
+
+    ButtonGroup(
+        modifier = modifier.width(groupWidth),
+        contentPadding = PaddingValues(0.dp),
+        spacing = spacing,
+        transformation = transformation,
+    ) {
+        FilledIconButton(
+            onClick = {
+                haptic(HapticFeedbackType.VirtualKey)
+                vm.clearError()
+                vm.setSubscriptionFromClipboard(readClipboard(context))
+            },
+            interactionSource = pasteInteraction,
+            shapes = IconButtonDefaults.animatedShapes(),
+            colors = IconButtonDefaults.filledIconButtonColors(
+                containerColor = colors.primaryContainer,
+                contentColor = colors.onPrimaryContainer,
+            ),
+            modifier = Modifier
+                .weight(1f)
+                .animateWidth(pasteInteraction),
         ) {
-            FilledTonalButton(
-                onClick = {
-                    vm.clearError()
-                    vm.setSubscriptionFromClipboard(readClipboard(context))
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .animateWidth(pasteInteraction),
-                interactionSource = pasteInteraction,
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = colors.primaryContainer,
-                    contentColor = colors.onPrimaryContainer,
-                ),
-            ) { Text("粘贴", maxLines = 2, overflow = TextOverflow.Ellipsis) }
-            Button(
-                onClick = {
-                    vm.clearError()
-                    vm.saveCurrentSubscription()
-                },
-                enabled = vm.subscriptionUrl.isNotBlank(),
-                modifier = Modifier
-                    .weight(1f)
-                    .animateWidth(saveInteraction),
-                interactionSource = saveInteraction,
-            ) { Text("保存", maxLines = 2, overflow = TextOverflow.Ellipsis) }
+            Icon(
+                painter = painterResource(R.drawable.ic_content_paste),
+                contentDescription = "粘贴订阅链接",
+                modifier = Modifier.size(iconSize),
+            )
         }
-        if (vm.subscriptionUrl.isNotBlank()) {
-            Spacer(Modifier.height(2.dp))
-            TextButton(
-                onClick = { vm.subscriptionUrl = "" },
-                modifier = Modifier.align(Alignment.CenterHorizontally),
-                colors = TextButtonDefaults.textButtonColors(contentColor = colors.onSurfaceVariant),
-            ) { Text("清空链接") }
+        FilledIconButton(
+            onClick = {
+                haptic(HapticFeedbackType.Confirm)
+                vm.clearError()
+                vm.saveCurrentSubscription()
+            },
+            enabled = hasUrl,
+            interactionSource = saveInteraction,
+            shapes = IconButtonDefaults.animatedShapes(),
+            colors = IconButtonDefaults.filledIconButtonColors(),
+            modifier = Modifier
+                .weight(1f)
+                .animateWidth(saveInteraction),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_save),
+                contentDescription = "保存订阅",
+                modifier = Modifier.size(iconSize),
+            )
+        }
+        FilledIconButton(
+            onClick = {
+                haptic(HapticFeedbackType.VirtualKey)
+                vm.subscriptionUrl = ""
+            },
+            enabled = hasUrl,
+            interactionSource = clearInteraction,
+            shapes = IconButtonDefaults.animatedShapes(),
+            colors = IconButtonDefaults.filledIconButtonColors(
+                containerColor = colors.surfaceContainerHigh,
+                contentColor = colors.onSurfaceVariant,
+            ),
+            modifier = Modifier
+                .weight(1f)
+                .animateWidth(clearInteraction),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_link_off),
+                contentDescription = "清空订阅链接",
+                modifier = Modifier.size(iconSize),
+            )
         }
     }
 }
@@ -888,6 +959,7 @@ private fun SavedSubscriptionCard(
     transformation: SurfaceTransformation? = null,
 ) {
     val colors = MaterialTheme.colorScheme
+    val haptic = rememberHapticAction()
     val selected = sub.url == vm.subscriptionUrl.trim()
     val containerColor = if (selected) colors.secondaryContainer else colors.surfaceContainerLow
     val contentColor = if (selected) colors.onSecondaryContainer else colors.onSurface
@@ -899,7 +971,10 @@ private fun SavedSubscriptionCard(
     }
 
     Card(
-        onClick = { vm.loadSubscription(sub) },
+        onClick = {
+            haptic(HapticFeedbackType.VirtualKey)
+            vm.loadSubscription(sub)
+        },
         onLongClick = { vm.startSubAction(sub) },
         onLongClickLabel = "管理此订阅",
         modifier = modifier,
@@ -956,8 +1031,13 @@ private fun DiagnosticsToggleCard(
     transformation: SurfaceTransformation? = null,
 ) {
     val colors = MaterialTheme.colorScheme
+    val haptic = rememberHapticAction()
     Card(
-        onClick = vm::toggleDiagnostic,
+        onClick = {
+            val expand = !vm.showDiagnostic
+            haptic(if (expand) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
+            vm.toggleDiagnostic()
+        },
         modifier = modifier,
         colors = CardDefaults.cardColors(
             containerColor = colors.surfaceContainerLow,
@@ -1019,6 +1099,7 @@ private fun DiagnosticsDetailCard(
     transformation: SurfaceTransformation? = null,
 ) {
     val colors = MaterialTheme.colorScheme
+    val haptic = rememberHapticAction()
     Card(
         modifier = modifier,
         colors = CardDefaults.cardColors(
@@ -1036,7 +1117,10 @@ private fun DiagnosticsDetailCard(
         )
         Spacer(Modifier.height(8.dp))
         FilledTonalButton(
-            onClick = vm::refreshDiagnostic,
+            onClick = {
+                haptic(HapticFeedbackType.VirtualKey)
+                vm.refreshDiagnostic()
+            },
             modifier = Modifier.fillMaxWidth(),
             icon = {
                 Icon(
@@ -1048,7 +1132,10 @@ private fun DiagnosticsDetailCard(
         ) { Text("刷新诊断", maxLines = 2, overflow = TextOverflow.Ellipsis) }
         Spacer(Modifier.height(4.dp))
         OutlinedButton(
-            onClick = vm::testReflection,
+            onClick = {
+                haptic(HapticFeedbackType.VirtualKey)
+                vm.testReflection()
+            },
             modifier = Modifier.fillMaxWidth(),
             icon = {
                 Icon(
@@ -1210,12 +1297,16 @@ private fun NodesHeader(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val haptic = rememberHapticAction()
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         FilledTonalIconButton(
-            onClick = vm::backToMain,
+            onClick = {
+                haptic(HapticFeedbackType.VirtualKey)
+                vm.backToMain()
+            },
             colors = IconButtonDefaults.filledTonalIconButtonColors(
                 containerColor = colors.primaryContainer,
                 contentColor = colors.onPrimaryContainer,
@@ -1254,6 +1345,7 @@ private fun NodesToolbar(
     transformation: SurfaceTransformation? = null,
 ) {
     val colors = MaterialTheme.colorScheme
+    val haptic = rememberHapticAction()
     val refreshInteraction = remember { MutableInteractionSource() }
     val testInteraction = remember { MutableInteractionSource() }
     val sortInteraction = remember { MutableInteractionSource() }
@@ -1267,7 +1359,10 @@ private fun NodesToolbar(
         transformation = transformation,
     ) {
         FilledTonalButton(
-            onClick = vm::updateSubscription,
+            onClick = {
+                haptic(HapticFeedbackType.VirtualKey)
+                vm.updateSubscription()
+            },
             enabled = !vm.updating,
             interactionSource = refreshInteraction,
             contentPadding = compactButtonPadding,
@@ -1289,7 +1384,10 @@ private fun NodesToolbar(
             )
         }
         FilledTonalButton(
-            onClick = vm::testAllDelays,
+            onClick = {
+                haptic(HapticFeedbackType.VirtualKey)
+                vm.testAllDelays()
+            },
             enabled = !vm.testingDelays,
             interactionSource = testInteraction,
             contentPadding = compactButtonPadding,
@@ -1311,7 +1409,11 @@ private fun NodesToolbar(
             )
         }
         FilledTonalButton(
-            onClick = vm::toggleSort,
+            onClick = {
+                val enableDelaySort = !vm.sortByDelay
+                haptic(if (enableDelaySort) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
+                vm.toggleSort()
+            },
             interactionSource = sortInteraction,
             contentPadding = compactButtonPadding,
             colors = ButtonDefaults.filledTonalButtonColors(
@@ -1341,6 +1443,7 @@ private fun EmptyNodesCard(
     transformation: SurfaceTransformation? = null,
 ) {
     val colors = MaterialTheme.colorScheme
+    val haptic = rememberHapticAction()
     Card(
         modifier = modifier,
         colors = CardDefaults.cardColors(
@@ -1383,7 +1486,10 @@ private fun EmptyNodesCard(
         )
         Spacer(Modifier.height(8.dp))
         FilledTonalButton(
-            onClick = vm::loadGroups,
+            onClick = {
+                haptic(HapticFeedbackType.VirtualKey)
+                vm.loadGroups()
+            },
             enabled = !vm.updating,
             modifier = Modifier.fillMaxWidth(),
             icon = {
@@ -1407,6 +1513,7 @@ private fun NodeButton(
     transformation: SurfaceTransformation? = null,
 ) {
     val colors = MaterialTheme.colorScheme
+    val haptic = rememberHapticAction()
     val containerColor = if (selected) colors.secondaryContainer else colors.surfaceContainerHigh
     val contentColor = if (selected) colors.onSecondaryContainer else colors.onSurface
     val (delayLabel, delayColor) = when (delay) {
@@ -1418,7 +1525,10 @@ private fun NodeButton(
     }
 
     Button(
-        onClick = onClick,
+        onClick = {
+            haptic(HapticFeedbackType.Confirm)
+            onClick()
+        },
         modifier = modifier,
         colors = ButtonDefaults.buttonColors(
             containerColor = containerColor,
@@ -1466,9 +1576,14 @@ private fun NodeButton(
 @Composable
 private fun SaveDialog(vm: AppViewModel) {
     val colors = MaterialTheme.colorScheme
+    val haptic = rememberHapticAction()
+    val dismiss = {
+        haptic(HapticFeedbackType.VirtualKey)
+        vm.cancelSaveDialog()
+    }
     AlertDialog(
         visible = vm.showSaveDialog,
-        onDismissRequest = vm::cancelSaveDialog,
+        onDismissRequest = dismiss,
         icon = {
             Icon(
                 painter = painterResource(R.drawable.ic_link),
@@ -1495,7 +1610,10 @@ private fun SaveDialog(vm: AppViewModel) {
         },
         confirmButton = {
             AlertDialogDefaults.ConfirmButton(
-                onClick = vm::confirmSaveSubscription,
+                onClick = {
+                    haptic(HapticFeedbackType.Confirm)
+                    vm.confirmSaveSubscription()
+                },
             ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_check),
@@ -1505,7 +1623,7 @@ private fun SaveDialog(vm: AppViewModel) {
         },
         dismissButton = {
             AlertDialogDefaults.DismissButton(
-                onClick = vm::cancelSaveDialog,
+                onClick = dismiss,
             ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_close),
@@ -1536,6 +1654,7 @@ private fun SubActionDialog(vm: AppViewModel) {
     val sub = currentSub ?: lastSub ?: return
     val visible = currentSub != null
     val colors = MaterialTheme.colorScheme
+    val haptic = rememberHapticAction()
     val updateLabel = if (vm.isRunning) "热重载订阅" else "更新本地缓存"
     val updateHint = if (vm.isRunning) {
         "代理运行中，更新会热重载当前订阅。"
@@ -1544,7 +1663,10 @@ private fun SubActionDialog(vm: AppViewModel) {
     }
     AlertDialog(
         visible = visible,
-        onDismissRequest = vm::cancelSubAction,
+        onDismissRequest = {
+            haptic(HapticFeedbackType.VirtualKey)
+            vm.cancelSubAction()
+        },
         icon = {
             Icon(
                 painter = painterResource(R.drawable.ic_tune),
@@ -1574,7 +1696,10 @@ private fun SubActionDialog(vm: AppViewModel) {
     ) {
         item {
             FilledTonalButton(
-                onClick = { vm.updateSavedSubscription(sub) },
+                onClick = {
+                    haptic(HapticFeedbackType.VirtualKey)
+                    vm.updateSavedSubscription(sub)
+                },
                 modifier = Modifier.fillMaxWidth(),
                 icon = {
                     Icon(
@@ -1594,6 +1719,7 @@ private fun SubActionDialog(vm: AppViewModel) {
         item {
             FilledTonalButton(
                 onClick = {
+                    haptic(HapticFeedbackType.VirtualKey)
                     vm.clearError()
                     vm.startRename(sub)
                 },
@@ -1610,6 +1736,7 @@ private fun SubActionDialog(vm: AppViewModel) {
         item {
             Button(
                 onClick = {
+                    haptic(HapticFeedbackType.LongPress)
                     vm.deleteSubscription(sub.name)
                     vm.cancelSubAction()
                 },
@@ -1629,7 +1756,10 @@ private fun SubActionDialog(vm: AppViewModel) {
         }
         item {
             TextButton(
-                onClick = vm::cancelSubAction,
+                onClick = {
+                    haptic(HapticFeedbackType.VirtualKey)
+                    vm.cancelSubAction()
+                },
                 modifier = Modifier.fillMaxWidth(),
                 colors = TextButtonDefaults.textButtonColors(contentColor = colors.onSurfaceVariant),
             ) { Text("取消", maxLines = 1) }
@@ -1640,7 +1770,9 @@ private fun SubActionDialog(vm: AppViewModel) {
 @Composable
 private fun RenameDialog(vm: AppViewModel) {
     val colors = MaterialTheme.colorScheme
+    val haptic = rememberHapticAction()
     val dismissDialog = {
+        haptic(HapticFeedbackType.VirtualKey)
         vm.clearError()
         vm.cancelRename()
     }
@@ -1674,6 +1806,7 @@ private fun RenameDialog(vm: AppViewModel) {
         confirmButton = {
             AlertDialogDefaults.ConfirmButton(
                 onClick = {
+                    haptic(HapticFeedbackType.Confirm)
                     vm.clearError()
                     vm.confirmRename()
                 },
@@ -1723,6 +1856,16 @@ private fun RenameDialog(vm: AppViewModel) {
 // ═══════════════════════════════════════════════════════════════════════════════════════════════
 // Shared UI pieces
 // ═══════════════════════════════════════════════════════════════════════════════════════════════
+
+/**
+ * Centralized haptic feedback so primary actions, toggles and light actions get a consistent
+ * Wear-style tactile response without each component wiring its own platform view.
+ */
+@Composable
+private fun rememberHapticAction(): (HapticFeedbackType) -> Unit {
+    val feedback = LocalHapticFeedback.current
+    return remember(feedback) { { type -> feedback.performHapticFeedback(type) } }
+}
 
 @Composable
 private fun WearTextField(
