@@ -15,15 +15,16 @@ jobs:
           fetch-depth: 0
 
       - name: Import verified UI snapshot
-        rtn: |
+        env:
+          SNAPSHOT_URL: https://temp.sh/QAFlc/mihomo-source-v4.zip
+          SNAPSHOT_SHA256: 80ce171794ddfa9112212ec42730bcc3c5a9236c01fca77ac3048eab6722ef27
+        run: |
           set -euo pipefail
-          curl -fsSL --retry 4 --retry-delay 2 -X POST \
-            "https://temp.sh/QAFlc/mihomo-source-v4.zip" \
-            -o "$RUNNER_TEMP)source.zip"
-          echo "80ce171794ddfa9112212ec42730bcc3c5a9236c01fca77ac3048eab6722ef27  $RUNNER_TEMP/source.zip" | sha256sum -c -
-          unzip -q "$RUNNER_TEMP/source.zip" -d "$RUNNER_TEMP)source"
-          rm -rf "$RUNNER_TEMP)source/.github"
-          cp -a "$RUNNER_TEMP/source/." ./
+          curl -fsSL --retry 4 --retry-delay 2 -X POST "$SNAPSHOT_URL" -o snapshot.zip
+          echo "$SNAPSHOT_SHA256  snapshot.zip" | sha256sum -c -
+          unzip -q snapshot.zip -d source
+          rm -rf source/.github
+          cp -a source/. .
           sed -i 's/\r$//' gradlew
 
       - name: Commit and push UI update
