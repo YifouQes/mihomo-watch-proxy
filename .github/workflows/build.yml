@@ -63,7 +63,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: mihomo-watch-proxy-armv7-release
-          path: app/build/outputs/apk/release/*.apk/*.apk
+          path: app/build/outputs/apk/release/*.apk
           retention-days: 90
 
       - name: Upload Debug APK
