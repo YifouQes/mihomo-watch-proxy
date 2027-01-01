@@ -38,6 +38,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,6 +90,7 @@ import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 /**
  * Mihomo Watch Proxy — Wear Material 3 UI.
@@ -126,6 +128,7 @@ private fun AppRoot(vm: AppViewModel) {
     val screen = vm.screen
     val haptic = rememberHapticAction()
     val backProgress = remember { Animatable(0f) }
+    val animationScope = rememberCoroutineScope()
     // Hoist the home list state so the faded-in destination during the back gesture shows the
     // same scroll position the user left, and returning never jumps back to the top.
     val mainListState = rememberTransformingLazyColumnState()
@@ -162,7 +165,11 @@ private fun AppRoot(vm: AppViewModel) {
             vm.backToMain()
             backProgress.snapTo(0f)
         } catch (e: CancellationException) {
-            backProgress.animateTo(0f, animationSpec = tween(durationMillis = 180))
+            // The system cancels this handler's job when a back gesture is aborted, so the
+            // reset tween has to run on the composition scope or it would be cancelled too.
+            animationScope.launch {
+                backProgress.animateTo(0f, animationSpec = tween(durationMillis = 180))
+            }
             throw e
         }
     }
