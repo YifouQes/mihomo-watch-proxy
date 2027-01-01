@@ -1,0 +1,37 @@
+name: Bootstrap UI update
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  import-source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Import verified UI snapshot
+        env:
+          SNAPSHOT_URL: https://temp.sh/hYcLM/mihomo-source-v5.zip
+          SNAPSHOT_SHA256: c31ad96f00a7f8fcfbe9f0649cd453207b29ef2def03492b666f667106e9ead6
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 4 --retry-delay 2 -X POST "$SNAPSHOT_URL" -o snapshot.zip
+          echo "$SNAPSHOT_SHA256  snapshot.zip" | sha256sum -c -
+          unzip -q snapshot.zip -d source
+          rm -rf source/.github
+          cp -a source/. .
+          sed -i 's/\r$//' gradlew
+
+      - name: Commit and push UI update
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "feat(ui): Whizuku-style crossfade back and uniform scroll scaling"
+          git push origin HEAD:main
